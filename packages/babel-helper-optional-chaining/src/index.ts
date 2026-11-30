@@ -519,6 +519,10 @@ export function transformOptionalChain(
       replacementPath.replaceWith(
         callExpression(arrowFunctionExpression([], replacementPath.node), []),
       );
+      // When the parent of the chain was wrapped (`delete a?.b`, `a?.b = c`),
+      // the chain itself has not been replaced, so Babel would keep traversing
+      // it through paths that still point to the old parent.
+      if (replacementPath !== path) path.skip();
       // The injected optional chain will be queued and eventually transformed when visited
       return true;
     }
