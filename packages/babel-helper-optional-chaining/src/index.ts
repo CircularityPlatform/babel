@@ -357,6 +357,12 @@ function isCallOfKeptMember(link: OptionalChain): boolean {
 
 interface ChainContext {
   replacementPath: NodePath<t.Expression>;
+  /**
+   * The expression that depends on how the chain is used. It is what moves
+   * to another scope when the chain needs one: in `(a?.b)()` it is the call,
+   * because `a?.b` alone is not called with `a` as `this`.
+   */
+  contextPath: NodePath<t.Expression>;
   ifNullish: t.Expression | undefined;
   wrapLast: ((value: t.Expression) => t.Expression) | undefined;
 }
@@ -370,7 +376,14 @@ function resolveContext(
   { replacementPath, ifNullish, wrapLast }: TransformOptionalChainOptions,
   pureGetters: boolean,
 ): ChainContext {
-  if (replacementPath) return { replacementPath, ifNullish, wrapLast };
+  if (replacementPath) {
+    return {
+      replacementPath,
+      contextPath: replacementPath,
+      ifNullish,
+      wrapLast,
+    };
+  }
 
   // maybeWrapped points to the outermost transparent expression wrapper
   // or the path itself
@@ -381,6 +394,7 @@ function resolveContext(
     // `delete a?.b` evaluates to `true` when `a` is nullish
     return {
       replacementPath: parentPath,
+      contextPath: parentPath,
       ifNullish: ifNullish ?? booleanLiteral(true),
       wrapLast,
     };
@@ -401,7 +415,12 @@ function resolveContext(
         ]);
       }
     }
-    return { replacementPath: parentPath, ifNullish, wrapLast };
+    return {
+      replacementPath: parentPath,
+      contextPath: parentPath,
+      ifNullish,
+      wrapLast,
+    };
   }
 
   if (
@@ -413,9 +432,14 @@ function resolveContext(
     path.isOptionalMemberExpression()
   ) {
     // `(a?.b)()` and `` (a?.b)`` `` call `a.b` with `a` as `this`
-    wrapLast = buildBindWrapper(path.scope, pureGetters);
+    return {
+      replacementPath: path,
+      contextPath: parentPath,
+      ifNullish,
+      wrapLast: buildBindWrapper(path.scope, pureGetters),
+    };
   }
-  return { replacementPath: path, ifNullish, wrapLast };
+  return { replacementPath: path, contextPath: path, ifNullish, wrapLast };
 }
 
 interface NullishCheck {
@@ -498,7 +522,7 @@ export function transformOptionalChain(
     return false;
   }
 
-  const { replacementPath, ifNullish, wrapLast } = resolveContext(
+  const { replacementPath, contextPath, ifNullish, wrapLast } = resolveContext(
     path,
     options,
     pureGetters,
@@ -516,13 +540,13 @@ export function transformOptionalChain(
     if (!isStaticForNullishCheck(scope, base, pureGetters)) {
       // Replace `function (a, x = a.b?.c) {}` to `function (a, x = (() => a.b?.c)() ){}`
       // so the temporary variable can be injected in correct scope
-      replacementPath.replaceWith(
-        callExpression(arrowFunctionExpression([], replacementPath.node), []),
+      contextPath.replaceWith(
+        callExpression(arrowFunctionExpression([], contextPath.node), []),
       );
-      // When the parent of the chain was wrapped (`delete a?.b`, `a?.b = c`),
-      // the chain itself has not been replaced, so Babel would keep traversing
-      // it through paths that still point to the old parent.
-      if (replacementPath !== path) path.skip();
+      // When the parent of the chain was wrapped (`delete a?.b`, `a?.b = c`,
+      // `(a?.b)()`), the chain itself has not been replaced, so Babel would
+      // keep traversing it through paths that still point to the old parent.
+      if (contextPath !== path) path.skip();
       // The injected optional chain will be queued and eventually transformed when visited
       return true;
     }
